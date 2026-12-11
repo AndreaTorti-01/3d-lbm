@@ -4,6 +4,7 @@
  * the shaders always share one velocity set.
  */
 import { CX, CY, CZ, OPP, Q, W } from '../../lbm/d3q19';
+import { LAMBDA_TRT } from '../../lbm/params';
 import { FLAG } from '../../lbm/problems';
 
 /** Byte stride between per-step uniform blocks (minUniformBufferOffsetAlignment). */
@@ -50,7 +51,8 @@ struct StepUniforms {
   nx: u32, ny: u32, nz: u32, n: u32,
   omegaPlus: f32, omegaMinus: f32, uNow: f32, obsVy: f32,
   sphere: vec4f,      // centre xyz, radius
-  movingSphere: u32, step: u32, pad0: u32, pad1: u32,
+  movingSphere: u32, step: u32, les: f32,  // les = 18 Cs^2 (0: off)
+  regularized: u32,                          // 1: regularized BGK, 0: TRT
 };
 
 fn isSolid(f: u32) -> bool { return f >= WALL && f <= OBSTACLE; }
@@ -70,6 +72,50 @@ function momentsCode(prefix: string): string {
   let ux_${prefix} = (${comp(CX)}) / rho_${prefix};
   let uy_${prefix} = (${comp(CY)}) / rho_${prefix};
   let uz_${prefix} = (${comp(CZ)}) / rho_${prefix};`;
+}
+
+/** Non-equilibrium momentum flux Pi (assigned to the vars pxx..pyz) from f1..f18 and rho_f, u_f. */
+function piCode(): string {
+  const comps: [string, readonly number[], readonly number[]][] = [
+    ['xx', CX, CX],
+    ['yy', CY, CY],
+    ['zz', CZ, CZ],
+    ['xy', CX, CY],
+    ['xz', CX, CZ],
+    ['yz', CY, CZ],
+  ];
+  const lines = qs
+    .filter((q) => q > 0)
+    .map((q) => `    let d${q} = f${q} - (${feqExpr(q, 'rho_f', 'ux_f', 'uy_f', 'uz_f')});`);
+  for (const [name, a, b] of comps) {
+    const terms = qs
+      .filter((q) => q > 0 && a[q] * b[q] !== 0)
+      .map((q) => `${a[q] * b[q] > 0 ? '+' : '-'} d${q}`)
+      .join(' ')
+      .replace(/^\+ /, '');
+    lines.push(`    p${name} = ${terms};`);
+  }
+  return lines.join('\n');
+}
+
+function regularizedCode(): string {
+  return qs
+    .map((q) => {
+      const [cx, cy, cz] = [CX[q], CY[q], CZ[q]];
+      const terms: string[] = [];
+      const add = (coef: number, v: string) => {
+        if (coef !== 0) terms.push(`${coef > 0 ? '+' : '-'} ${Math.abs(coef) === 1 ? '' : `${num(Math.abs(coef))} * `}${v}`);
+      };
+      add(cx * cx, 'pxx');
+      add(cy * cy, 'pyy');
+      add(cz * cz, 'pzz');
+      add(2 * cx * cy, 'pxy');
+      add(2 * cx * cz, 'pxz');
+      add(2 * cy * cz, 'pyz');
+      const cc = terms.length ? terms.join(' ').replace(/^\+ /, '') : '0.0';
+      return `    fDst[${q}u * n + i] = ${feqExpr(q, 'rho_f', 'ux_f', 'uy_f', 'uz_f')} + k * ${num(W[q])} * ((${cc}) - tr);`;
+    })
+    .join('\n');
 }
 
 export function lbmShader(): string {
@@ -129,12 +175,19 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
   let z = gid.y;
 
   if (flag == INLET) {
+    // Velocity inlet with non-equilibrium extrapolation from the downstream neighbour.
     let j = i + 1u;
 ${readNeighbour('g', 'j')}
-    let rho = ${qs.map((q) => `g${q}`).join(' + ')};
+${momentsCode('g')}
     let ux = u.uNow * inletProfile(y, z);
-    let usq = 1.5 * ux * ux;
-${qs.map((q) => `    fDst[${q}u * n + i] = ${feqExpr(q, 'rho', 'ux', '0.0', '0.0')};`).join('\n')}
+    let usqIn = 1.5 * ux * ux;
+    let usq = 1.5 * (ux_g * ux_g + uy_g * uy_g + uz_g * uz_g);
+${qs
+  .map(
+    (q) =>
+      `    fDst[${q}u * n + i] = g${q} + (${feqExpr(q, 'rho_g', 'ux', '0.0', '0.0').replace('usq', 'usqIn')}) - (${feqExpr(q, 'rho_g', 'ux_g', 'uy_g', 'uz_g')});`,
+  )
+  .join('\n')}
     return;
   }
 
@@ -158,8 +211,27 @@ ${qs
 ${pull}
 ${momentsCode('f')}
   let usq = 1.5 * (ux_f * ux_f + uy_f * uy_f + uz_f * uz_f);
-  let op = u.omegaPlus;
-  let om = u.omegaMinus;
+  var op = u.omegaPlus;
+  var om = u.omegaMinus;
+  var pxx = 0.0; var pyy = 0.0; var pzz = 0.0; var pxy = 0.0; var pxz = 0.0; var pyz = 0.0;
+  if (u.les > 0.0 || u.regularized == 1u) {
+${piCode()}
+  }
+  if (u.les > 0.0) {
+    // Smagorinsky: relaxation time from the non-equilibrium momentum flux.
+    let piNorm = sqrt(2.0 * (pxx * pxx + pyy * pyy + pzz * pzz + 2.0 * (pxy * pxy + pxz * pxz + pyz * pyz)));
+    let tau0 = 1.0 / u.omegaPlus;
+    let tau = 0.5 * (tau0 + sqrt(tau0 * tau0 + u.les * piNorm / rho_f));
+    op = 1.0 / tau;
+    om = 1.0 / (${num(LAMBDA_TRT)} / (tau - 0.5) + 0.5);
+  }
+  if (u.regularized == 1u) {
+    // Regularized BGK: f = feq + (1 - omega) w/(2 cs^4) (c c - cs^2 I) : Pi.
+    let tr = (pxx + pyy + pzz) / 3.0;
+    let k = (1.0 - op) * 4.5;
+${regularizedCode()}
+    return;
+  }
 ${collide.join('\n')}
 }
 `;

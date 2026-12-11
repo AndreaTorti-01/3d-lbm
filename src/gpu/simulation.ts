@@ -111,11 +111,21 @@ export class GpuSimulation {
   ) {
     const { nx, ny, nz } = problem;
     this.n = nx * ny * nz;
-    this.params = params ?? computeParams(problem.type, characteristicLength(problem), problem.reynolds, problem.uMax);
+    this.params = params ?? computeParams(
+        problem.type,
+        characteristicLength(problem),
+        problem.reynolds,
+        problem.uMax,
+        problem.smagorinsky ?? 0,
+        problem.collision,
+      );
     this.dispatch = [Math.ceil((nx * ny) / WORKGROUP), nz];
 
     const flags = buildFlags(problem);
     this.frontalArea = frontalArea(problem, flags);
+    // A fluid cell downstream of the centre, watched to detect a diverging run.
+    const probe = Math.floor(nx * 0.8) + nx * (Math.floor(ny / 2) + ny * Math.floor(nz / 2));
+    this.probeCell = flags[probe] === 0 ? probe : flags.indexOf(0);
 
     const storage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
     const fBytes = Q * this.n * 4;
@@ -209,6 +219,8 @@ export class GpuSimulation {
     out.setFloat32(offset + 44, s?.r ?? 0, true);
     out.setUint32(offset + 48, s ? 1 : 0, true);
     out.setUint32(offset + 52, step, true);
+    out.setFloat32(offset + 56, 18 * p.smagorinsky * p.smagorinsky, true);
+    out.setUint32(offset + 60, p.collision === 'regularized' ? 1 : 0, true);
   }
 
   /**
@@ -260,6 +272,33 @@ export class GpuSimulation {
   }
 
   private latestForce: ForceSample | null = null;
+  private readonly probeCell: number;
+  private probePending = false;
+  private probeBuf: GPUBuffer | null = null;
+  /** False once the solution has diverged (NaN / Inf). */
+  healthy = true;
+
+  /** Asynchronously check one cell for NaN; updates `healthy`. */
+  checkHealth(): void {
+    if (this.probePending || this.probeCell < 0) return;
+    this.probePending = true;
+    this.probeBuf ??= this.device.createBuffer({ size: 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const buf = this.probeBuf;
+    const enc = this.device.createCommandEncoder();
+    enc.copyBufferToBuffer(this.fBuf[this.cur], this.probeCell * 4, buf, 0, 4);
+    this.device.queue.submit([enc.finish()]);
+    buf
+      .mapAsync(GPUMapMode.READ)
+      .then(() => {
+        const v = new Float32Array(buf.getMappedRange())[0];
+        buf.unmap();
+        if (!Number.isFinite(v)) this.healthy = false;
+      })
+      .catch(() => {})
+      .finally(() => {
+        this.probePending = false;
+      });
+  }
 
   private readForce(): void {
     this.forcePending = true;
@@ -313,6 +352,7 @@ export class GpuSimulation {
   destroy(): void {
     for (const b of [...this.fBuf, this.flagBuf, this.uniformBuf, this.partialBuf, this.forceBuf]) b.destroy();
     if (!this.forcePending) this.forceReadBuf.destroy();
+    if (!this.probePending) this.probeBuf?.destroy();
     this.velTex.destroy();
     this.scalarTex.destroy();
   }

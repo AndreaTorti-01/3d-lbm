@@ -5,7 +5,7 @@
  */
 import { CpuSolver } from './lbm/cpuSolver';
 import { Q } from './lbm/d3q19';
-import { computeParams } from './lbm/params';
+import { computeParams, type Collision } from './lbm/params';
 import { characteristicLength, isSolidFlag, makePreset, type PresetId } from './lbm/problems';
 import { initGpu } from './gpu/context';
 import { GpuSimulation } from './gpu/simulation';
@@ -25,10 +25,20 @@ interface CaseResult {
   pass: boolean;
 }
 
-async function runCase(device: GPUDevice, id: PresetId, res: number, steps: number): Promise<CaseResult> {
+async function runCase(
+  device: GPUDevice,
+  id: PresetId,
+  res: number,
+  steps: number,
+  les: number,
+  collision: Collision,
+): Promise<CaseResult> {
   // Moderate Re: at very low tau tiny rounding differences grow and the comparison becomes meaningless.
   const problem = { ...makePreset(id, res), reynolds: 60 };
-  const params = { ...computeParams(problem.type, characteristicLength(problem), problem.reynolds, problem.uMax), sigma: 20 };
+  const params = {
+    ...computeParams(problem.type, characteristicLength(problem), problem.reynolds, problem.uMax, les, collision),
+    sigma: 20,
+  };
   const cpu = new CpuSolver(problem, params);
   const gpu = new GpuSimulation(device, problem, params);
   let left = steps;
@@ -67,7 +77,7 @@ async function runCase(device: GPUDevice, id: PresetId, res: number, steps: numb
   }
   gpu.destroy();
   const pass = maxDiff < 1e-4 && forceRelDiff < 1e-3 && flagMismatch === 0;
-  return { name: `${id} res=${res} steps=${steps}`, maxDiff, forceRelDiff, flagMismatch, pass };
+  return { name: `${id} ${collision} res=${res} steps=${steps}${les ? ` LES Cs=${les}` : ''}`, maxDiff, forceRelDiff, flagMismatch, pass };
 }
 
 async function main() {
@@ -75,12 +85,16 @@ async function main() {
   say(`adapter: ${adapter.info?.vendor ?? '?'} ${adapter.info?.architecture ?? ''}`);
   device.addEventListener('uncapturederror', (e) => say(`GPU error: ${(e as GPUUncapturedErrorEvent).error.message}`));
   const results: CaseResult[] = [];
-  for (const [id, res, steps] of [
-    ['sphere', 16, 200],
-    ['cavity', 14, 200],
-    ['oscillating', 16, 120],
-  ] as [PresetId, number, number][]) {
-    const r = await runCase(device, id, res, steps);
+  for (const [id, res, steps, les, collision] of [
+    ['sphere', 16, 200, 0, 'trt'],
+    ['cavity', 14, 200, 0, 'trt'],
+    ['oscillating', 16, 120, 0, 'trt'],
+    ['sphere', 16, 200, 0.1, 'trt'],
+    ['sphere', 16, 200, 0, 'regularized'],
+    ['cavity', 14, 200, 0.15, 'regularized'],
+    ['oscillating', 16, 120, 0.1, 'regularized'],
+  ] as [PresetId, number, number, number, Collision][]) {
+    const r = await runCase(device, id, res, steps, les, collision);
     results.push(r);
     say(
       `${r.pass ? 'PASS' : 'FAIL'}  ${r.name}: max|df| = ${r.maxDiff.toExponential(2)}, ` +

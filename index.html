@@ -1,1 +1,28 @@
-<!doctype html><html><body>placeholder</body></html>
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>3D Lattice Boltzmann · WebGPU</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <aside id="panel">
+      <header>
+        <h1>3D Lattice Boltzmann</h1>
+        <p class="sub">D3Q19 · regularized BGK / TRT · LES · WebGPU</p>
+      </header>
+      <div id="controls"></div>
+    </aside>
+    <div id="hud">
+      <div id="stats"></div>
+      <div id="warnings"></div>
+    </div>
+    <div id="chart-box" hidden>
+      <canvas id="chart"></canvas>
+    </div>
+    <div id="fatal" hidden></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

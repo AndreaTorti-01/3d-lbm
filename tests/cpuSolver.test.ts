@@ -48,10 +48,10 @@ describe('CPU reference solver', () => {
     expect(Number.isFinite(top.rho)).toBe(true);
   });
 
-  it('develops duct Poiseuille flow matching the analytic profile', () => {
+  it.each(['regularized', 'trt'] as const)('develops duct Poiseuille flow matching the analytic profile (%s)', (collision) => {
     const nx = 24, ny = 14, nz = 14;
     const p = emptyChannel(nx, ny, nz, 0.05, 20);
-    const s = new CpuSolver(p, { ...computeParams('channel', ny - 2, 20, 0.05), sigma: 1 });
+    const s = new CpuSolver(p, { ...computeParams('channel', ny - 2, 20, 0.05, 0, collision), sigma: 1 });
     s.run(1500);
     const x = 18; // past the entrance length
     const centre = s.macro(cellIndex(nx, ny, x, 6, 6)).ux; // (6.5, 6.5) is the true centre
@@ -83,5 +83,36 @@ describe('CPU reference solver', () => {
     let finite = true;
     for (let i = 0; i < s.n; i += 97) if (!Number.isFinite(s.macro(i).rho)) finite = false;
     expect(finite).toBe(true);
+  });
+});
+
+describe('stability', () => {
+  it('runs a sphere in a duct at Re 300 on a coarse grid (regularized collision)', () => {
+    const p = { ...makePreset('sphere', 16), reynolds: 300 };
+    const s = new CpuSolver(p, { ...computeParams('channel', 14, 300, 0.1), sigma: 100 });
+    s.run(1000);
+    for (let i = 0; i < s.n; i += 3) expect(Number.isFinite(s.macro(i).ux)).toBe(true);
+  }, 60000);
+});
+
+describe('Smagorinsky subgrid model', () => {
+  const finite = (s: CpuSolver) => {
+    for (let i = 0; i < s.n; i++) if (!Number.isFinite(s.macro(i).rho)) return false;
+    return true;
+  };
+
+  it('keeps an under-resolved high-Re cavity stable', () => {
+    const p = makePreset('cavity', 16);
+    const base = computeParams('cavity', 14, 20000, 0.15);
+    const les = new CpuSolver(p, { ...base, smagorinsky: 0.12, sigma: 1 });
+    les.run(1500);
+    expect(finite(les)).toBe(true);
+  }, 60000);
+
+  it('does not change a fluid at rest', () => {
+    const p = makePreset('cavity', 10);
+    const s = new CpuSolver(p, { ...computeParams('cavity', 8, 100, 0, 0.1), uMax: 0 });
+    s.run(10);
+    expect(Math.abs(s.macro(cellIndex(10, 10, 5, 5, 5)).rho - 1)).toBeLessThan(1e-6);
   });
 });

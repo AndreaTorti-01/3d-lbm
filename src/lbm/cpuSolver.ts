@@ -5,7 +5,7 @@
  * It is far too slow for interactive use.
  */
 import { CX, CY, CZ, OPP, Q, W, feq } from './d3q19';
-import { computeParams, rampedVelocity, type SimParams } from './params';
+import { LAMBDA_TRT, computeParams, effectiveTau, rampedVelocity, type SimParams } from './params';
 import {
   FLAG,
   buildFlags,
@@ -37,7 +37,14 @@ export class CpuSolver {
     this.ny = problem.ny;
     this.nz = problem.nz;
     this.n = this.nx * this.ny * this.nz;
-    this.params = params ?? computeParams(problem.type, characteristicLength(problem), problem.reynolds, problem.uMax);
+    this.params = params ?? computeParams(
+        problem.type,
+        characteristicLength(problem),
+        problem.reynolds,
+        problem.uMax,
+        problem.smagorinsky ?? 0,
+        problem.collision,
+      );
     this.flags = buildFlags(problem);
     this.f = new Float32Array(Q * this.n);
     this.fNext = new Float32Array(Q * this.n);
@@ -79,7 +86,8 @@ export class CpuSolver {
   stepOnce(): void {
     this.moveObstacle();
     const { nx, ny, nz, n, flags, f, fNext } = this;
-    const { omegaPlus, omegaMinus } = this.params;
+    const { omegaPlus: op0, omegaMinus: om0, smagorinsky: cs, tau: tau0, collision } = this.params;
+    const regularized = collision === 'regularized';
     const u = this.uNow();
     const vyObs = this.obstacleVy();
     const sx = 1;
@@ -98,12 +106,23 @@ export class CpuSolver {
             continue;
           }
           if (flag === FLAG.INLET) {
-            // Equilibrium inlet: density from the downstream neighbour, imposed velocity.
+            // Velocity inlet, non-equilibrium extrapolation (Guo et al. 2002): density and
+            // non-equilibrium part from the downstream neighbour, imposed velocity.
             const j = i + sx;
-            let rho = 0;
-            for (let q = 0; q < Q; q++) rho += f[q * n + j];
+            let rho = 0,
+              jx = 0,
+              jy = 0,
+              jz = 0;
+            for (let q = 0; q < Q; q++) {
+              const v = f[q * n + j];
+              rho += v;
+              jx += CX[q] * v;
+              jy += CY[q] * v;
+              jz += CZ[q] * v;
+            }
             const ux = u * inletProfile(y, z, ny, nz);
-            for (let q = 0; q < Q; q++) fNext[q * n + i] = feq(q, rho, ux, 0, 0);
+            for (let q = 0; q < Q; q++)
+              fNext[q * n + i] = feq(q, rho, ux, 0, 0) + f[q * n + j] - feq(q, rho, jx / rho, jy / rho, jz / rho);
             continue;
           }
           if (flag === FLAG.OUTLET) {
@@ -154,6 +173,37 @@ export class CpuSolver {
           uy /= rho;
           uz /= rho;
           for (let q = 0; q < Q; q++) fe[q] = feq(q, rho, ux, uy, uz);
+          let omegaPlus = op0;
+          let omegaMinus = om0;
+          // Non-equilibrium momentum flux Pi_ab = sum_q c_qa c_qb (f_q - feq_q).
+          let pxx = 0, pyy = 0, pzz = 0, pxy = 0, pxz = 0, pyz = 0;
+          if (cs > 0 || regularized) {
+            for (let q = 1; q < Q; q++) {
+              const d = fl[q] - fe[q];
+              pxx += CX[q] * CX[q] * d;
+              pyy += CY[q] * CY[q] * d;
+              pzz += CZ[q] * CZ[q] * d;
+              pxy += CX[q] * CY[q] * d;
+              pxz += CX[q] * CZ[q] * d;
+              pyz += CY[q] * CZ[q] * d;
+            }
+          }
+          if (cs > 0) {
+            const piNorm = Math.sqrt(2 * (pxx * pxx + pyy * pyy + pzz * pzz + 2 * (pxy * pxy + pxz * pxz + pyz * pyz)));
+            const tau = effectiveTau(tau0, cs, piNorm, rho);
+            omegaPlus = 1 / tau;
+            omegaMinus = 1 / (LAMBDA_TRT / (tau - 0.5) + 0.5);
+          }
+          if (regularized) {
+            // f = feq + (1 - omega) f1, with f1 = w/(2 cs^4) (c c - cs^2 I) : Pi.
+            const tr = (pxx + pyy + pzz) / 3;
+            for (let q = 0; q < Q; q++) {
+              const cx = CX[q], cy = CY[q], cz = CZ[q];
+              const cc = cx * cx * pxx + cy * cy * pyy + cz * cz * pzz + 2 * (cx * cy * pxy + cx * cz * pxz + cy * cz * pyz);
+              fNext[q * n + i] = fe[q] + (1 - omegaPlus) * 4.5 * W[q] * (cc - tr);
+            }
+            continue;
+          }
           fNext[i] = fl[0] - omegaPlus * (fl[0] - fe[0]);
           for (let q = 1; q < Q; q += 2) {
             const o = q + 1;

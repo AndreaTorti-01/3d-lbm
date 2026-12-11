@@ -7,6 +7,8 @@
  * lies half-way between a wall cell and its fluid neighbour.
  */
 
+import type { Collision } from './params';
+
 export type ProblemType = 'cavity' | 'channel' | 'oscillating';
 
 export const FLAG = {
@@ -45,6 +47,10 @@ export interface Problem {
   obstacle: Uint8Array;
   /** Only for type 'oscillating'. */
   sphere?: SphereMotion;
+  /** Smagorinsky constant for the subgrid model (0 or undefined: off). */
+  smagorinsky?: number;
+  /** Collision operator (default: regularized). */
+  collision?: Collision;
 }
 
 export const cellIndex = (nx: number, ny: number, x: number, y: number, z: number) => x + nx * (y + ny * z);
