@@ -1,0 +1,23 @@
+{
+  "name": "3d-lbm",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "3D Lattice Boltzmann fluid simulation (D3Q19, TRT) running on WebGPU in the browser",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@webgpu/types": "^0.1.74",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2",
+    "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "wgpu-matrix": "^3.4.2"
+  }
+}
