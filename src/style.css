@@ -53,7 +53,7 @@ summary { cursor: pointer; font-weight: 600; color: var(--text); padding: 2px 0;
 
 .row {
   display: grid;
-  grid-template-columns: 92px 1fr 48px;
+  grid-template-columns: 92px 1fr minmax(44px, auto);
   align-items: center;
   gap: 6px;
   color: var(--muted);

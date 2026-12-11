@@ -176,7 +176,9 @@ async function rebuild(): Promise<void> {
   shownDiverged = false;
   $('chart-box').hidden = sim.frontalArea === 0;
   camera.target.fill(0);
-  camera.distance = 1.5 + 0.4 * (maxDim / Math.min(nx, ny, nz) - 1) * 0.3;
+  // Fit the domain's bounding sphere in view.
+  const radius = Math.hypot(nx, ny, nz) / (2 * maxDim);
+  camera.distance = (1.08 * radius) / Math.sin(camera.fovY / 2);
   camera.version++;
   showWarnings();
 }
@@ -256,7 +258,7 @@ function buildUi(): void {
   const memLabel = () => {
     const ratio = state.source === 'preset:cavity' ? 1 : 2.5;
     const mb = gpuBytesFor(Math.round(state.res * ratio), state.res, state.res) / 2 ** 20;
-    return `${state.res} (~${mb.toFixed(0)} MiB)`;
+    return `${state.res} · ${mb.toFixed(0)} MiB`;
   };
   slider(sim0, 'Resolution', { min: 24, max: 192, step: 8, value: state.res, format: memLabel, title: 'Cells across the height of the domain' }, (v) => {
     state.res = v;
@@ -277,8 +279,8 @@ function buildUi(): void {
     sim0,
     'Collision',
     [
-      { value: 'regularized', label: 'Regularized BGK (stable)' },
-      { value: 'trt', label: 'TRT (as in the 2D code)' },
+      { value: 'regularized', label: 'Regularized BGK' },
+      { value: 'trt', label: 'TRT (2D reference)' },
     ],
     state.collision,
     (v) => {
@@ -486,7 +488,7 @@ async function main(): Promise<void> {
     return;
   }
   // Exposed for automated screenshots / debugging.
-  (window as unknown as Record<string, unknown>).__lbm = { get sim() { return sim; }, state, settings, camera };
+  (window as unknown as Record<string, unknown>).__lbm = { get sim() { return sim; }, get chart() { return chart; }, state, settings, camera };
   requestAnimationFrame(frame);
 }
 
